@@ -1,0 +1,39 @@
+automation-runner-image
+https://github.com/open-streamserver/automation-runner-image
+
+The files of this repository (Dockerfile, scripts, workflows, documentation)
+are licensed under the MIT License, see LICENSE.
+
+The container image built from them is a collection of independent programs.
+Each program keeps its own license, among them GPL-2.0, GPL-3.0, LGPL, MIT,
+BSD, Apache-2.0 and MPL-2.0. The MIT License does not apply to them.
+
+License texts in the image
+  Ubuntu packages       /usr/share/doc/<package>/copyright
+  Common license texts  /usr/share/common-licenses/
+  Ansible collections   /usr/share/ansible/collections/ansible_collections/
+                        <namespace>/<name>/ (COPYING, LICENSES/, *license*)
+
+Source code
+  /usr/share/doc/automation-runner-image/sources.tsv lists every package and
+  collection in the image with its exact version and the address of the
+  corresponding source code. If a source is not available there, open an issue:
+  https://github.com/open-streamserver/automation-runner-image/issues
+
+Changes to packaged files
+  - Collections installed from GitHub replace the copies of the same
+    collections from the Ubuntu package "ansible". The replaced copies are
+    removed from /usr/lib/python3/dist-packages/ansible_collections/.
+  - The JSON schemas of the Ubuntu package "ansible-lint" are updated to the
+    versions published by the ansible-lint project.
+  The Dockerfile contains the exact commands.
+
+Trademarks
+  Ansible and Red Hat are trademarks or registered trademarks of Red Hat, LLC
+  or its subsidiaries in the United States and other countries. Ubuntu and
+  Canonical are registered trademarks of Canonical Ltd. Node.js is a trademark
+  of the OpenJS Foundation. Docker is a trademark of Docker, Inc. All other
+  trademarks belong to their respective owners.
+
+  This is an independent community project. It is not affiliated with, endorsed
+  by or sponsored by any of these companies.

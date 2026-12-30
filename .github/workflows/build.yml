@@ -1,0 +1,173 @@
+name: Build image
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .dockerignore
+      - .github/workflows/build.yml
+      - Dockerfile
+      - LICENSE
+      - NOTICE
+      - collections.txt
+      - scripts/**
+  pull_request:
+    paths:
+      - .dockerignore
+      - .github/workflows/build.yml
+      - Dockerfile
+      - LICENSE
+      - NOTICE
+      - collections.txt
+      - scripts/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  BASE_IMAGE: docker.io/library/ubuntu:latest
+  CANDIDATE: candidate:latest
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write       # push the image
+      id-token: write       # sign the attestation
+      attestations: write   # store the attestation
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check scripts
+        run: shellcheck scripts/*.sh
+
+      - name: Log in to the registry
+        if: github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ github.token }}
+        run: docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+
+      - name: Get digest of the base image
+        id: base
+        run: |
+          DIGEST=$(skopeo inspect "docker://$BASE_IMAGE" | jq -er .Digest)
+          echo "digest=$DIGEST" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Get package versions
+        id: packages
+        run: |
+          docker run --rm -i --pull always "$BASE_IMAGE" bash -s > "$RUNNER_TEMP/packages.txt" <<'EOF'
+          set -e
+          apt-get update -qq >&2
+          for p in ansible ansible-core ansible-lint nodejs; do
+            v=$(apt-cache policy "$p" | awk '/Candidate:/ { print $2 }')
+            case $v in ''|'(none)') echo "Package $p not found" >&2; exit 1 ;; esac
+            echo "${p//-/_}=$v"
+          done
+          EOF
+          tee -a "$GITHUB_OUTPUT" < "$RUNNER_TEMP/packages.txt"
+
+      - name: Get collection versions
+        id: collections
+        env:
+          ANSIBLE_CORE: ${{ steps.packages.outputs.ansible_core }}
+        run: |
+          LIST=$(bash scripts/resolve-collections.sh "$ANSIBLE_CORE")
+          echo "list=$LIST" | tee -a "$GITHUB_OUTPUT"
+
+      # Everything that triggers a new build is stored as a label in the image.
+      - name: Compare with the published image
+        id: compare
+        env:
+          BASE_DIGEST: ${{ steps.base.outputs.digest }}
+          ANSIBLE: ${{ steps.packages.outputs.ansible }}
+          ANSIBLE_CORE: ${{ steps.packages.outputs.ansible_core }}
+          ANSIBLE_LINT: ${{ steps.packages.outputs.ansible_lint }}
+          NODEJS: ${{ steps.packages.outputs.nodejs }}
+          COLLECTIONS: ${{ steps.collections.outputs.list }}
+        run: |
+          RECIPE=$(cat Dockerfile LICENSE NOTICE | sha256sum | cut -d' ' -f1)
+          jq -n --arg recipe "$RECIPE" '
+            "io.github.open-streamserver." as $p | {
+              "org.opencontainers.image.base.digest": env.BASE_DIGEST,
+              ($p + "ansible.version"): env.ANSIBLE,
+              ($p + "ansible-core.version"): env.ANSIBLE_CORE,
+              ($p + "ansible-lint.version"): env.ANSIBLE_LINT,
+              ($p + "nodejs.version"): env.NODEJS,
+              ($p + "collections"): env.COLLECTIONS,
+              ($p + "recipe.sha256"): $recipe
+            }' > "$RUNNER_TEMP/labels.json"
+
+          CURRENT="$RUNNER_TEMP/current.json"
+          skopeo inspect --config "docker://$IMAGE:latest" > "$CURRENT" || echo '{}' > "$CURRENT"
+
+          DIFF=$(jq -r --slurpfile current "$CURRENT" '
+            ($current[0].config.Labels // {}) as $old
+            | to_entries[] | select($old[.key] != .value)
+            | "\(.key): \($old[.key] // "-") -> \(.value)"' "$RUNNER_TEMP/labels.json")
+
+          if [ -n "$DIFF" ]; then
+            echo "$DIFF"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "The published image is up to date."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        if: steps.compare.outputs.changed == 'true' || github.event_name == 'pull_request'
+        env:
+          COLLECTIONS: ${{ steps.collections.outputs.list }}
+        run: |
+          mapfile -t LABELS < <(jq -r 'to_entries[] | "--label", "\(.key)=\(.value)"' "$RUNNER_TEMP/labels.json")
+          docker build --pull --load --provenance=false \
+            --build-arg COLLECTIONS \
+            "${LABELS[@]}" \
+            --label "org.opencontainers.image.base.name=$BASE_IMAGE" \
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$(date -u +%Y%m%d)" \
+            -t "$CANDIDATE" \
+            .
+
+      - name: Test without network
+        if: steps.compare.outputs.changed == 'true' || github.event_name == 'pull_request'
+        env:
+          COLLECTIONS: ${{ steps.collections.outputs.list }}
+        run: docker run --rm -i --network none -e COLLECTIONS "$CANDIDATE" bash -s < scripts/test-image.sh
+
+      - name: Push
+        id: push
+        if: steps.compare.outputs.changed == 'true' && github.event_name != 'pull_request'
+        run: |
+          for TAG in "$(date -u +%Y%m%d)" latest; do
+            docker tag "$CANDIDATE" "$IMAGE:$TAG"
+            docker push "$IMAGE:$TAG"
+          done
+          DIGEST=$(skopeo inspect "docker://$IMAGE:latest" | jq -er .Digest)
+          echo "digest=$DIGEST" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        if: steps.push.outputs.digest != ''
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false

@@ -1,0 +1,5 @@
+# Ansible collections included in the image: one GitHub repository per line
+# (owner/repository). The build uses the newest stable release that supports
+# the ansible-core version of the image.
+ansible-collections/ansible.posix
+ansible-collections/community.general
