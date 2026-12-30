@@ -1,4 +1,5 @@
 # automation-runner-image
+[![Build image](https://github.com/open-streamserver/automation-runner-image/actions/workflows/build.yml/badge.svg)](https://github.com/open-streamserver/automation-runner-image/actions/workflows/build.yml)
 
 **English** – A container image for CI workflows that run Ansible®. It contains Ansible, ansible-lint and a set of collections in current versions, so jobs do not have to download them on every run.
 → [Documentation in English](docs/en/README.md)
